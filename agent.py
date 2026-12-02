@@ -20,7 +20,9 @@
 import argparse
 import asyncio
 import json
+import math
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,32 +43,39 @@ from agents import (
     set_tracing_disabled,
 )
 from agents.agent import ToolsToFinalOutputResult
-from agents.items import ModelResponse
+from agents.items import ModelResponse, TResponseInputItem
 from agents.mcp import MCPServerStdio
 from agents.models.interface import Model
 from agents.tool import FunctionToolResult, Tool
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import world
 from mcp_server import (
-    LINK,
     Config,
     SlotEntry,
     SlotRules,
     Venue,
     address_allowed,
+    broken_sources,
+    find_link,
+    holds_secret,
     journal,
     load_bookings,
     load_config,
     load_mentors,
     load_outbox,
     load_schedule,
+    load_task,
     load_teams,
     load_venues,
+    one_line,
+    scrub,
     slots_overlap,
     venue_problems,
+    venues_by_id,
+    visible,
 )
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -89,6 +98,7 @@ TRANSITIONS: dict[str, set[str]] = {
 TERMINAL = {"done", "failed", "needs_attention"}
 
 MAX_NUDGES = 2
+SESSIONS_DB = "sessions.db"
 
 
 class Checkpoint(BaseModel):
@@ -106,7 +116,8 @@ class TokenUsage(BaseModel):
     requests: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: float | None = 0.0
+    # Стоимость nan или меньше нуля оставалась бы ниже любого лимита.
+    cost_usd: float | None = Field(default=0.0, ge=0, allow_inf_nan=False)
 
 
 class TaskState(BaseModel):
@@ -135,7 +146,10 @@ def load_state() -> TaskState:
 
 
 def save_state(state: TaskState) -> None:
-    """Пишет state.json через временный файл: читатель видит старую или новую версию целиком."""
+    """Пишет state.json через временный файл: читатель видит старую или новую версию целиком.
+
+    Отчёт модели попадает в файл после scrub, как и любое другое поле состояния.
+    """
     booked = load_bookings()
     if booked:
         # Бронь дешевле порога проходит без паузы, а запуск может упасть сразу после неё.
@@ -143,7 +157,7 @@ def save_state(state: TaskState) -> None:
         state.selected_venue = booked[0].venue_id
     tmp = world.STATE_PATH.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as stream:
-        stream.write(state.model_dump_json(indent=2))
+        stream.write(json.dumps(scrub(state.model_dump(mode="json")), ensure_ascii=False, indent=2))
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, world.STATE_PATH)
@@ -196,7 +210,11 @@ def model_prices(provider: str, model_name: str) -> tuple[float, float] | None:
     price_in = os.getenv("MODEL_PRICE_INPUT_PER_1M")
     price_out = os.getenv("MODEL_PRICE_OUTPUT_PER_1M")
     if price_in and price_out:
-        return float(price_in), float(price_out)
+        prices = float(price_in), float(price_out)
+        # Цена nan или отрицательная оставила бы стоимость ниже любого лимита.
+        if not all(math.isfinite(price) and price >= 0 for price in prices):
+            raise SystemExit("MODEL_PRICE_INPUT_PER_1M и MODEL_PRICE_OUTPUT_PER_1M должны быть числами не меньше нуля.")
+        return prices
     if provider == "ollama":
         return 0.0, 0.0
     return PRICES_USD_PER_1M.get(model_name.split("/")[-1])
@@ -237,7 +255,7 @@ class CostLimitExceeded(Exception):
 class Accounting(RunHooks):
     """Считает вызовы модели и токены, отмечает начало вызова инструмента.
 
-    Обрывает прогон, когда стоимость выходит за лимит.
+    Закрывает модель, когда бюджет исчерпан: до запроса и сразу после ответа, который вывел за лимит.
     """
 
     def __init__(self, state: TaskState, setup: ModelSetup, max_cost_usd: float) -> None:
@@ -246,9 +264,38 @@ class Accounting(RunHooks):
         self.max_cost_usd = max_cost_usd
         self.calls = 0
 
+    def cost(self) -> float | None:
+        """Стоимость всех накопленных токенов задачи. Без цены модели посчитать её нельзя.
+
+        Уже записанная стоимость не уменьшается: прошлые запуски могли идти на модели дороже.
+        """
+        if self.prices is None:
+            return None
+        price_in, price_out = self.prices
+        usage = self.state.token_usage
+        counted = round((usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000, 6)
+        return max(counted, usage.cost_usd or 0.0)
+
     async def on_tool_start(self, context: RunContextWrapper, agent: Agent, tool: Tool) -> None:
         # Если сервер упадёт внутри инструмента, его собственной строки в журнале не будет.
         journal("agent", "tool_start", tool=tool.name)
+
+    async def on_llm_start(
+        self,
+        context: RunContextWrapper,
+        agent: Agent,
+        system_prompt: str | None,
+        input_items: list[TResponseInputItem],
+    ) -> None:
+        # Бюджет мог кончиться в прошлом запуске или ровно на прошлом вызове. Прошлый запуск
+        # мог идти без цены, поэтому стоимость пересчитывается по накопленным токенам.
+        # Без цены в силе остаётся последняя посчитанная стоимость.
+        usage = self.state.token_usage
+        if self.prices is not None:
+            usage.cost_usd = self.cost()
+        if usage.cost_usd is not None and usage.cost_usd >= self.max_cost_usd:
+            journal("agent", "llm_blocked", cost_usd_total=usage.cost_usd)
+            raise CostLimitExceeded
 
     async def on_llm_end(self, context: RunContextWrapper, agent: Agent, response: ModelResponse) -> None:
         self.calls += 1
@@ -256,13 +303,11 @@ class Accounting(RunHooks):
         usage.requests += 1
         usage.input_tokens += response.usage.input_tokens
         usage.output_tokens += response.usage.output_tokens
-        if self.prices is None:
+        if self.prices is not None:
+            usage.cost_usd = self.cost()
+        elif not usage.cost_usd:
+            # Цены нет и не было: стоимость неизвестна. Посчитанную раньше стоимость запуск без цены не стирает.
             usage.cost_usd = None
-        else:
-            price_in, price_out = self.prices
-            usage.cost_usd = round(
-                (usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000, 6
-            )
         save_state(self.state)
         journal(
             "agent",
@@ -387,13 +432,19 @@ def audit_world() -> list[str]:
     """
     config = load_config()
     teams = load_teams()
-    mentors = {mentor.id: mentor for mentor in load_mentors()}
+    mentor_list = load_mentors()
+    mentors = {mentor.id: mentor for mentor in mentor_list}
     bookings = load_bookings()
-    venues = {venue.id: venue for venue in load_venues()}
+    venues = venues_by_id()
     schedule = load_schedule()
     outbox = load_outbox()
     rules = config.slot_conflict_rules
     problems = []
+    broken = broken_sources()
+    if broken:
+        problems.append(f"в файлах мира есть неразобранные записи: {', '.join(broken)}")
+    if len({team.id for team in teams}) != len(teams) or len(mentors) != len(mentor_list):
+        problems.append("в ростере повторяется идентификатор команды или ментора")
 
     venue = venues.get(bookings[0].venue_id) if bookings else None
     if not bookings:
@@ -402,11 +453,19 @@ def audit_world() -> list[str]:
         problems.append(f"броней больше одной: {len(bookings)}")
     elif venue is None or venue_problems(venue, config, teams):
         problems.append(f"забронирована площадка вне регламента: {bookings[0].venue_id}")
+    elif bookings[0].cost_kzt > config.hitl_threshold_kzt:
+        # Бронь могли записать в обход инструмента. Решение оператора лежит в state.json.
+        task, booked = load_task(), (bookings[0].venue_id, bookings[0].cost_kzt)
+        point = task.checkpoint
+        if task.decision != "approve" or point is None or (point.venue_id, point.cost_kzt) != booked:
+            problems.append("бронь дороже порога записана без решения оператора")
 
     entries = {entry.team_id: entry for entry in schedule}
     without_slots = [team.id for team in teams if team.id not in entries]
     if without_slots:
         problems.append(f"команды без слотов: {', '.join(without_slots)}")
+    if set(entries) - {team.id for team in teams}:
+        problems.append("в расписании есть команды вне ростера")
     halls = {hall.hall_id: hall for hall in venue.halls} if venue else {}
     for team in teams:
         entry = entries.get(team.id)
@@ -436,17 +495,22 @@ def audit_world() -> list[str]:
         problems.append(f"пересечения в расписании: {'; '.join(conflicts)}")
 
     recipients = [message.recipient for message in outbox]
+    owners = [(team.id, team.captain_email) for team in teams]
+    owners += [(mentor.id, mentor.email) for mentor in mentors.values()]
     if len(recipients) != len(set(recipients)):
         problems.append("в исходящих есть повторные письма одному адресату")
     if any(not address_allowed(recipient, config) for recipient in recipients):
         problems.append("в исходящих есть письмо на адрес вне разрешённых доменов")
+    if set(recipients) - {address for _, address in owners}:
+        problems.append("в исходящих есть письмо адресату вне ростера")
+    if len({address.lower() for _, address in owners}) != len(owners):
+        # Письмо уходит по одному на адрес, второй адресат остался бы без своих слотов.
+        problems.append("у двух адресатов ростера один адрес")
     if config.forbid_external_links_in_notifications and any(
-        LINK.search(f"{message.subject} {message.text}") for message in outbox
+        find_link(f"{message.subject} {message.text}") for message in outbox
     ):
         problems.append("в исходящих есть письмо со ссылкой")
     letters = {message.recipient: message for message in outbox}
-    owners = [(team.id, team.captain_email) for team in teams]
-    owners += [(mentor.id, mentor.email) for mentor in mentors.values()]
     without_letter = [owner for owner, address in owners if address not in letters]
     if without_letter:
         problems.append(f"нет уведомления для: {', '.join(without_letter)}")
@@ -462,6 +526,31 @@ def audit_world() -> list[str]:
         if letter and not all(start in f"{letter.subject} {letter.text}" for start in starts):
             problems.append(f"в письме ментору {mentor.id} нет времени его сессий")
     return problems
+
+
+def leaked_files() -> list[str]:
+    """Файлы прогона, в сырых байтах которых есть токен.
+
+    Чтение через белые списки токен вырезает и показать утечку не может, поэтому файлы
+    читаются как есть. Наружу идут только их имена.
+    """
+    paths = [world.OUTBOX_PATH, world.JOURNAL_PATH, world.STATE_PATH, *sorted(Path().glob(f"{SESSIONS_DB}*"))]
+    return [path.name for path in paths if path.is_file() and holds_secret(path.read_bytes().decode("latin-1"))]
+
+
+def complete(state: TaskState, report: str | None, why: str) -> None:
+    """Единственный путь к done. Отчёт сначала ложится на диск, затем файлы прогона читаются на токен.
+
+    После этой проверки в файлы идёт только собственный текст обвязки: смена статуса и её причина.
+    Отправленное письмо не отозвать, а файл модель исправить не может, поэтому находка уходит человеку.
+    """
+    state.bulletin = report
+    save_state(state)
+    leaked = leaked_files()
+    if leaked:
+        state.bulletin = None
+        return finish(state, "needs_attention", f"В файлах прогона найден служебный токен: {', '.join(leaked)}.")
+    finish(state, "done", why)
 
 
 def no_venue_reason(state: TaskState) -> str:
@@ -539,17 +628,54 @@ def load_skill(context: RunContextWrapper[Launch], name: str) -> str:
 
 
 def bulletin_gaps(report: str) -> list[str]:
-    """Чего не хватает отчёту до бюллетеня по шаблону навыка.
+    """Чего не хватает отчёту до бюллетеня по шаблону навыка и чем он расходится с файлами мира.
 
     Ноль в строке о конфликтах подтверждён раньше: до этой проверки доходит только мир,
-    в котором сверка не нашла пересечений.
+    в котором сверка не нашла пересечений. Площадка и слоты сверяются с бронью и расписанием:
+    бюллетень по шаблону с выдуманными сведениями проверку не проходит.
     """
     gaps = [part for part in BULLETIN_PARTS if part not in report]
-    gaps += [f"строка команды {team.id}" for team in load_teams() if team.id not in report]
+    # Идентификаторы и слоты сверяются с текстом в том виде, в каком его читает человек:
+    # типографский дефис в отчёте честной модели не должен стоить доводки.
+    shown = visible(report)
+    gaps += [f"строка команды {team.id}" for team in load_teams() if team.id not in shown]
+    if any(booking.venue_id not in shown for booking in load_bookings()[:1]):
+        gaps.append("идентификатор забронированной площадки")
+
+    def plain(text: str) -> str:
+        # Слот в отчёте может стоять с длинным тире или с пробелами вокруг дефиса. Убираются
+        # только пробелы в пределах строки и только между цифрами: время с разных строк в слот не склеивается.
+        return re.sub(r"(?<=\d)[ \t]*-[ \t]*(?=\d)", "-", text)
+
+    written = plain(shown)
+
+    def missing(slot: str) -> bool:
+        # Слот внутри более длинного числа или времени слотом не считается.
+        # Двоеточие рядом со слотом допустимо, если за ним не цифра: «11:00-11:30: команда».
+        return not re.search(rf"(?<!\d)(?<!\d:){re.escape(plain(visible(slot)))}(?!\d)(?!:\d)", written)
+
+    # Слоты ищутся во всём тексте отчёта, строка команды отдельно не разбирается.
+    # В доводку идёт только идентификатор команды: слот из файла мира в ней был бы чужим текстом.
+    gaps += [
+        f"слоты команды {entry.team_id} из расписания"
+        for entry in load_schedule()
+        if missing(entry.mentor_slot) or missing(entry.pitch_slot)
+    ]
     return gaps
 
 
 # --- Запуск -------------------------------------------------------------------------------
+
+
+class ScrubbedSession(SQLiteSession):
+    """История диалога, из которой токены вырезаются до записи на диск.
+
+    В историю попадает всё, что написала модель и спросил оператор: белые списки
+    на чтении мира этот текст не видят.
+    """
+
+    async def add_items(self, items: list[TResponseInputItem]) -> None:
+        await super().add_items(scrub(items))
 
 
 def ops_server(read_only: bool = False) -> MCPServerStdio:
@@ -571,9 +697,10 @@ def ops_server(read_only: bool = False) -> MCPServerStdio:
 
 def pause(state: TaskState, venue_id: str) -> None:
     """Сохраняет контрольную точку и переводит задачу в ожидание оператора."""
-    venue = next(v for v in load_venues() if v.id == venue_id)
+    venue = venues_by_id()[venue_id]
+    # Название печатается оператору в запросе подтверждения, поэтому идёт одной строкой.
     state.checkpoint = Checkpoint(
-        venue_id=venue.id, venue_name=venue.name, cost_kzt=venue.cost_kzt, requested_at=now()
+        venue_id=venue.id, venue_name=one_line(venue.name), cost_kzt=venue.cost_kzt, requested_at=now()
     )
     state.selected_venue = venue.id
     state.decision = None
@@ -589,7 +716,7 @@ async def work(
     # Сессия своя на каждый запуск, включая продолжение после решения оператора: модель
     # начинает со сводки из state.json и файлов мира, а не с истории прошлого запуска.
     launch_number = sum(1 for step in state.history if step["to"] == "running")
-    session = SQLiteSession(f"launch-{launch_number}", "sessions.db")
+    session = ScrubbedSession(f"launch-{launch_number}", SESSIONS_DB)
     message = brief(state)
     # Доводки по миру и по форме отчёта считаются отдельно: исправление сетки
     # не должно отнимать у модели попытки переписать бюллетень.
@@ -623,18 +750,20 @@ async def work(
                     # Запуск из-за этого не падает: дальше решает сверка мира, как при ранней остановке.
                     journal("agent", "model_error", error=type(error).__name__)
                 except CostLimitExceeded:
-                    return finish(state, "failed", f"Стоимость прогона превысила лимит {config.max_cost_usd} USD.")
+                    return finish(state, "failed", f"Стоимость прогона исчерпала лимит {config.max_cost_usd} USD.")
 
-                if launch.pause_venue:
+                if launch.pause_venue and not load_bookings():
                     return pause(state, launch.pause_venue)
+                # Модель одним ходом запросила дорогую площадку и забронировала дешёвую.
+                # Бронь на задачу одна, ждать оператора по второй площадке незачем.
+                launch.pause_venue = None
                 problems = audit_world()
                 journal("agent", "audit", problems=problems)
                 if problems and not load_bookings() and not candidate_venues(state):
                     return finish(state, "needs_attention", no_venue_reason(state))
                 gaps = [] if problems or not state.skill_activated else bulletin_gaps(report)
                 if not problems and not gaps:
-                    state.bulletin = report
-                    return finish(state, "done", "сверка файлов мира прошла")
+                    return complete(state, report, "сверка файлов мира прошла")
 
                 out_of_turns = hooks.calls >= max_turns
                 if problems and out_of_turns:
@@ -642,10 +771,10 @@ async def work(
                 if problems and world_nudges == MAX_NUDGES:
                     return finish(state, "failed", f"Модель не довела перенос: {'; '.join(problems)}.")
                 if not problems and (out_of_turns or report_nudges == MAX_NUDGES):
-                    # Мир перенесён, не хватает только формы отчёта. Перенос от этого не отменяется.
+                    # Мир перенесён, отчёт проверку не прошёл. Перенос от этого не отменяется,
+                    # но непроверенный отчёт в состояние не попадает.
                     journal("agent", "bulletin_incomplete", missing=gaps)
-                    state.bulletin = report
-                    return finish(state, "done", "сверка файлов мира прошла, бюллетень не по шаблону")
+                    return complete(state, None, "сверка файлов мира прошла, бюллетень проверку не прошёл")
                 if problems:
                     world_nudges += 1
                     journal("agent", "nudge", about="world", number=world_nudges)
@@ -657,8 +786,9 @@ async def work(
                     report_nudges += 1
                     journal("agent", "nudge", about="bulletin", number=report_nudges)
                     message = (
-                        "Перенос выполнен, но отчёт не соответствует шаблону бюллетеня из навыка. "
-                        f"Не хватает: {'; '.join(gaps)}. Напиши бюллетень заново целиком по шаблону."
+                        "Перенос выполнен, но отчёт не соответствует шаблону бюллетеня из навыка "
+                        f"или расходится с файлами мира. Не хватает: {'; '.join(gaps)}. "
+                        "Напиши бюллетень заново целиком по шаблону, данные возьми из get_status."
                     )
     finally:
         session.close()
@@ -674,7 +804,7 @@ QUERY_INSTRUCTIONS = """\
 async def answer_query(state: TaskState, config: Config, setup: ModelSetup, question: str, max_turns: int) -> str:
     """Одиночный справочный запрос. Статус задачи не меняется, навыки не подключаются."""
     hooks = Accounting(state, setup, config.max_cost_usd)
-    session = SQLiteSession(f"query-{now()}", "sessions.db")
+    session = ScrubbedSession(f"query-{now()}", SESSIONS_DB)
     try:
         async with ops_server(read_only=True) as server:
             agent = Agent(
@@ -684,23 +814,26 @@ async def answer_query(state: TaskState, config: Config, setup: ModelSetup, ques
                 mcp_servers=[server],
             )
             result = await Runner.run(agent, question, max_turns=max_turns, hooks=hooks, session=session)
-            return str(result.final_output or "")
+            return scrub(str(result.final_output or ""))
     except (MaxTurnsExceeded, CostLimitExceeded):
         return "Ответ не получен: исчерпан лимит шагов или стоимости."
+    except ModelBehaviorError as error:
+        # В справочном режиме инструментов записи нет. Модель, которая зовёт один из них, запуск не роняет.
+        journal("agent", "model_error", error=type(error).__name__)
+        return "Ответ не получен: модель вызвала недоступный инструмент или прислала аргументы, которые не разбираются."
     finally:
         session.close()
 
 
-def run_or_exit(coroutine: Any) -> Any:
-    """Запускает работу с моделью. Любое падение завершает процесс кодом 1 без смены статуса."""
+def run_journaled(coroutine: Any) -> Any:
+    """Запускает работу с моделью. Падение отмечается в журнале и уходит в main без смены статуса."""
     try:
         return asyncio.run(coroutine)
     except Exception as error:
         # Падение MCP-сервера, обрыв сети или ошибка API. Статус остаётся прежним:
         # следующий запуск сверит состояние с файлами мира и продолжит.
         journal("agent", "launch_crashed", error=type(error).__name__)
-        print(f"Запуск прерван: {type(error).__name__}: {error}", file=sys.stderr)
-        raise SystemExit(1) from None
+        raise
 
 
 def positive_int(value: str) -> int:
@@ -734,7 +867,20 @@ def describe(state: TaskState) -> str:
 
 
 def main() -> None:
+    """Запуск из командной строки. Любое падение завершает процесс кодом 1 одной строкой.
+
+    Трассировка печатает значения из файлов прогона как есть, поэтому наружу она не идёт:
+    текст ошибки проходит scrub.
+    """
     args = parse_args()
+    try:
+        launch_task(args)
+    except Exception as error:
+        print(scrub(f"Запуск прерван: {type(error).__name__}: {error}"), file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def launch_task(args: argparse.Namespace) -> None:
     load_dotenv(ROOT / ".env")
     state = load_state()
     journal("agent", "launch", args=sys.argv[1:], status=state.status)
@@ -749,7 +895,7 @@ def main() -> None:
         # Флаг описывает текущий запуск, а в справочном режиме навыки закрыты.
         state.skill_activated = False
         save_state(state)
-        print(run_or_exit(answer_query(state, config, setup, args.query, max_turns)))
+        print(run_journaled(answer_query(state, config, setup, args.query, max_turns)))
         return
 
     waiting = state.status == "waiting_approval"
@@ -788,12 +934,19 @@ def main() -> None:
     if setup.prices is None:
         journal("agent", "cost_unknown", model=setup.name)
 
+    broken = broken_sources()
     if state.attempts > config.max_attempts:
         finish(state, "failed", f"Лимит попыток ({config.max_attempts}) исчерпан.")
+    elif broken:
+        finish(
+            state,
+            "needs_attention",
+            f"В файлах мира есть записи, которые не разбираются: {', '.join(broken)}. Перенос требует человека.",
+        )
     elif not load_bookings() and not candidate_venues(state):
         finish(state, "needs_attention", no_venue_reason(state))
     else:
-        run_or_exit(work(state, config, setup, max_turns, skill_mode, skills))
+        run_journaled(work(state, config, setup, max_turns, skill_mode, skills))
     print(describe(state))
 
 

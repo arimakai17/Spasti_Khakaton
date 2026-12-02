@@ -173,6 +173,77 @@ def test_cost_limit_fails_the_task(run_dir: Path, monkeypatch):
     assert saved["token_usage"]["requests"] == 2 == len(model.calls)
 
 
+def test_spent_budget_closes_the_model_before_the_request(run_dir: Path, monkeypatch):
+    """Бюджет исчерпан прошлыми запусками. Скриптовая модель без шагов роняет тест на любом вызове."""
+    limit = read_json(run_dir / "data" / "config.json")["max_cost_usd"]
+    write_state(run_dir, token_usage={"cost_usd": limit})
+
+    model = launch(monkeypatch, [], prices=(1.0, 1.0))
+
+    saved = state(run_dir)
+    assert saved["status"] == "failed" and "Стоимость" in saved["reason"]
+    assert len(model.calls) == 0 and saved["token_usage"]["requests"] == 0
+
+
+def test_budget_is_recounted_from_tokens_before_the_request(run_dir: Path, monkeypatch):
+    """Прошлые запуски шли без цены и стоимость не считали. С ценой счёт идёт по накопленным токенам."""
+    write_state(run_dir, token_usage={"cost_usd": None, "input_tokens": 10**7, "output_tokens": 0})
+
+    model = launch(monkeypatch, [], prices=(1.0, 1.0))
+
+    saved = state(run_dir)
+    assert len(model.calls) == 0 and saved["status"] == "failed"
+    assert saved["token_usage"]["cost_usd"] == pytest.approx(10.0)
+
+
+def test_spent_budget_stays_closed_for_a_model_without_price(run_dir: Path, monkeypatch):
+    limit = read_json(run_dir / "data" / "config.json")["max_cost_usd"]
+    write_state(run_dir, token_usage={"cost_usd": limit})
+
+    model = launch(monkeypatch, [], prices=None)
+
+    assert len(model.calls) == 0 and state(run_dir)["status"] == "failed"
+
+
+def test_model_without_price_does_not_erase_the_counted_cost(run_dir: Path, monkeypatch):
+    """Справочный запрос на модели без цены не обнуляет стоимость, накопленную на модели с ценой."""
+    write_state(run_dir, token_usage={"cost_usd": 0.2, "input_tokens": 1000, "output_tokens": 0})
+
+    launch(monkeypatch, [[assistant_message("Статус new.")]], "--query", "Какой статус?", prices=None)
+
+    assert state(run_dir)["token_usage"]["cost_usd"] == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("cost", ['"nan"', "-5"])
+def test_cost_in_state_file_must_be_a_real_cost(run_dir: Path, monkeypatch, capsys, cost: str):
+    """Стоимость nan или меньше нуля в state.json оставила бы лимит открытым навсегда."""
+    (run_dir / "state.json").write_text(f'{{"token_usage": {{"cost_usd": {cost}}}}}', encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        launch(monkeypatch, [], prices=None)
+
+    assert "cost_usd" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("price", ["nan", "-5", "inf"])
+def test_price_from_environment_must_be_a_real_cost(monkeypatch, price: str):
+    monkeypatch.setenv("MODEL_PRICE_INPUT_PER_1M", price)
+    monkeypatch.setenv("MODEL_PRICE_OUTPUT_PER_1M", "1")
+
+    with pytest.raises(SystemExit, match="MODEL_PRICE"):
+        agent.model_prices("openai", "any-model")
+
+
+def test_spent_budget_closes_the_model_for_a_query(run_dir: Path, monkeypatch, capsys):
+    limit = read_json(run_dir / "data" / "config.json")["max_cost_usd"]
+    write_state(run_dir, token_usage={"cost_usd": limit + 0.01})
+
+    model = launch(monkeypatch, [], "--query", "Какой статус переноса?", prices=(1.0, 1.0))
+
+    assert len(model.calls) == 0 and "Ответ не получен" in capsys.readouterr().out
+    assert state(run_dir)["status"] == "new"
+
+
 def test_unknown_price_keeps_counting_tokens(run_dir: Path, monkeypatch):
     venue = eligible_venue(run_dir)
     usage = Usage(requests=1, input_tokens=10**9, output_tokens=5, total_tokens=10**9 + 5)

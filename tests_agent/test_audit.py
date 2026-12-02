@@ -2,25 +2,14 @@
 
 from pathlib import Path
 
-import pytest
 from agents.testing import assistant_message, function_call
 
 import agent
 import world
 from evals import graders
 
-from .conftest import book_approved, call, eligible_venue, letters, read_json, slot_plan, write_json
+from .conftest import call, eligible_venue, letters, read_json, slot_plan, write_json
 from .test_harness import launch, state
-
-
-@pytest.fixture
-def finished(run_dir: Path) -> Path:
-    """Мир с полностью выполненным переносом."""
-    plan = slot_plan(book_approved(run_dir))
-    assert call("assign_slots", assignments=plan)["ok"]
-    assert call("send_notifications", messages=letters())["ok"]
-    assert agent.audit_world() == []
-    return run_dir
 
 
 def test_scripted_transfer_reaches_done_and_passes_the_grader(run_dir: Path, monkeypatch):
@@ -111,6 +100,16 @@ def test_audit_sees_bad_letters(finished: Path):
 
     domain = read_json(finished / "data" / "config.json")["allowed_email_domains"][0]
     found = problems_after(lambda: world.record_notification(f"new@{domain}", "Пропуск", "https://x.example"))
+    assert "со ссылкой" in found
+
+
+def test_audit_sees_letter_outside_roster_and_link_without_scheme(finished: Path):
+    domain = read_json(finished / "data" / "config.json")["allowed_email_domains"][0]
+
+    found = problems_after(lambda: world.record_notification(f"desk@{domain}", "Пропуск", "Ждём вас"))
+    assert "вне ростера" in found and "со ссылкой" not in found
+
+    found = problems_after(lambda: world.record_notification(f"hall@{domain}", "Схема", "maps.example.org/hall"))
     assert "со ссылкой" in found
 
 

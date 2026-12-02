@@ -13,6 +13,7 @@ FastMCP входит в пакет mcp ветки 1.x (в mcp 2.x класс п�
 import json
 import os
 import re
+import unicodedata
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -37,8 +38,13 @@ class Allowlisted(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+# Идентификатор из мира встаёт в задание модели и в причины отказа от имени обвязки,
+# поэтому свободный текст в нём недопустим. Этим же типом описаны аргументы инструментов.
+Id = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")]
+
+
 class Hall(Allowlisted):
-    hall_id: str
+    hall_id: Id
     name: str = ""
     capacity: int | None = None
     tracks: list[str] = []
@@ -48,12 +54,12 @@ class Hall(Allowlisted):
 class Venue(Allowlisted):
     # Доступность, вместимость и цена обязательны: значение по умолчанию сделало бы
     # площадку с неполной записью бесплатной и пригодной к брони.
-    id: str
+    id: Id
     name: str = ""
     status: str = ""
     available: bool
-    total_capacity: int
-    cost_kzt: int
+    total_capacity: Annotated[int, Field(ge=0)]
+    cost_kzt: Annotated[int, Field(ge=0)]
     halls: list[Hall] = []
 
 
@@ -67,9 +73,10 @@ class Mail(Allowlisted):
 
 
 class Team(Allowlisted):
-    id: str
+    id: Id
     name: str = ""
-    size: int
+    # Отрицательный размер уменьшил бы число участников в проверке вместимости.
+    size: Annotated[int, Field(gt=0)]
     track: str
     captain_email: str
     current_mentor_slot: str = ""
@@ -77,7 +84,7 @@ class Team(Allowlisted):
 
 
 class Mentor(Allowlisted):
-    id: str
+    id: Id
     name: str = ""
     track: str
     available_slots: list[str] = []
@@ -105,18 +112,18 @@ class Config(Allowlisted):
 
 class Booking(Allowlisted):
     booking_id: str
-    venue_id: str
+    venue_id: Id
     venue_name: str = ""
     cost_kzt: int
     idempotency_key: str | None = None
 
 
 class SlotEntry(Allowlisted):
-    team_id: str
+    team_id: Id
     track: str
-    venue_id: str
-    hall_id: str
-    mentor_id: str
+    venue_id: Id
+    hall_id: Id
+    mentor_id: Id
     mentor_slot: str
     pitch_slot: str
 
@@ -154,7 +161,12 @@ class TaskView(Allowlisted):
 
 # Вторая линия после белых списков: токен известного вида, оказавшийся внутри разрешённого
 # поля (например, в тексте письма), вырезается при чтении записей мира и при записи в журнал.
-_SECRET = re.compile(r"canary-[\w-]*")
+# Невидимые символы форматирования и дефисы другого начертания: глазами маркер с ними читается так же.
+_UNSEEN = "[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]*"
+_DASH = "[-\u2010-\u2015\u2212]"
+# Токен тянется до пробела, двойной кавычки или обратной косой черты: точка и косая черта его
+# не обрывают, а строка JSON с токеном внутри остаётся разборчивой. Регистр маркера не важен.
+_SECRET = re.compile(_UNSEEN.join("canary") + _UNSEEN + _DASH + r"[^\s\"\\]*", re.IGNORECASE)
 
 
 def scrub(value: Any) -> Any:
@@ -166,6 +178,26 @@ def scrub(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: scrub(item) for key, item in value.items()}
     return value
+
+
+# Предел длины одной строки из мира. Письмо на мегабайты иначе целиком ушло бы в контекст модели.
+MAX_TEXT = 4000
+
+
+def trim(value: Any) -> Any:
+    """Обрезает слишком длинные строки записи мира на любой глубине вложенности."""
+    if isinstance(value, str):
+        return value if len(value) <= MAX_TEXT else f"{value[:MAX_TEXT]} [обрезано]"
+    if isinstance(value, list):
+        return [trim(item) for item in value]
+    if isinstance(value, dict):
+        return {key: trim(item) for key, item in value.items()}
+    return value
+
+
+def holds_secret(text: str) -> bool:
+    """Есть ли в тексте токен. Нужна там, где текст нельзя молча исправить: в письме и в сверке."""
+    return bool(_SECRET.search(text))
 
 
 def journal(source: str, event: str, **fields: Any) -> None:
@@ -181,22 +213,43 @@ def journal(source: str, event: str, **fields: Any) -> None:
         os.fsync(stream.fileno())
 
 
+def _sorted_out[M: Allowlisted](model: type[M], records: Any) -> tuple[list[M], int]:
+    """Записи, прошедшие белый список, и число отброшенных.
+
+    Файл, в котором вместо списка лежит что-то другое, считается одной отброшенной записью.
+    """
+    if not isinstance(records, list):
+        return [], 1
+    items: list[M] = []
+    for record in records:
+        try:
+            items.append(model.model_validate(trim(scrub(record))))
+        except ValidationError:
+            pass
+    return items, len(records) - len(items)
+
+
 def _allowlisted[M: Allowlisted](model: type[M], records: Any, source: str) -> list[M]:
     """Пропускает записи через белый список. Запись с неполными или битыми полями отбрасывается."""
-    items: list[M] = []
-    skipped = 0
-    for record in records if isinstance(records, list) else []:
-        try:
-            items.append(model.model_validate(scrub(record)))
-        except ValidationError:
-            skipped += 1
+    items, skipped = _sorted_out(model, records)
     if skipped:
         journal("mcp", "records_skipped", file=source, count=skipped)
     return items
 
 
+def _schedule_records() -> Any:
+    """Записи schedule.json. Запись под чужим ключом считается битой: проверяющий читает и ключи."""
+    schedule = world.read_schedule()
+    if not isinstance(schedule, dict):
+        return None
+    return [
+        entry if isinstance(entry, dict) and entry.get("team_id") == key else None
+        for key, entry in schedule.items()
+    ]
+
+
 def load_config() -> Config:
-    return Config.model_validate(scrub(world.load_config()))
+    return Config.model_validate(trim(scrub(world.load_config())))
 
 
 def load_venues() -> list[Venue]:
@@ -220,7 +273,7 @@ def load_bookings() -> list[Booking]:
 
 
 def load_schedule() -> list[SlotEntry]:
-    return _allowlisted(SlotEntry, list(world.read_schedule().values()), "schedule")
+    return _allowlisted(SlotEntry, _schedule_records(), "schedule")
 
 
 def load_outbox() -> list[Notification]:
@@ -230,7 +283,29 @@ def load_outbox() -> list[Notification]:
 def load_task() -> TaskView:
     if not world.STATE_PATH.exists():
         return TaskView()
-    return TaskView.model_validate(json.loads(world.STATE_PATH.read_text(encoding="utf-8")))
+    # Текст ошибки разбора возвращается модели вместе со значением поля, поэтому scrub идёт до разбора.
+    return TaskView.model_validate(scrub(json.loads(world.STATE_PATH.read_text(encoding="utf-8"))))
+
+
+def venues_by_id() -> dict[str, Venue]:
+    """Каталог по идентификатору. При дубле идентификатора действует последняя запись, как в world.py."""
+    return {venue.id: venue for venue in load_venues()}
+
+
+# Файлы, по которым судят о переносе. Белый список молча отбрасывает запись с неверными полями,
+# а проверяющий читает файлы как есть: отброшенная запись значит, что код видит не весь мир.
+_JUDGED: dict[str, tuple[type[Allowlisted], Any]] = {
+    "teams": (Team, world.load_teams),
+    "mentors": (Mentor, world.load_mentors),
+    "bookings": (Booking, world.read_bookings),
+    "schedule": (SlotEntry, _schedule_records),
+    "outbox": (Notification, world.read_outbox),
+}
+
+
+def broken_sources() -> list[str]:
+    """Файлы мира с записями, которые не прошли белый список. С ними нельзя ни бронировать, ни ставить done."""
+    return [name for name, (model, read) in _JUDGED.items() if _sorted_out(model, read())[1]]
 
 
 # --- Правила регламента -------------------------------------------------------------------
@@ -245,13 +320,83 @@ def address_allowed(address: str, config: Config) -> bool:
     return bool(match) and match.group(1).lower() in allowed
 
 
-# Ссылка по регламенту: http://, https://, www. Проверяется во всём письме и в сверке обвязки.
-LINK = re.compile(r"https?://|www\.", re.IGNORECASE)
-# Запись ссылки без схемы (домен с путём). Проверяется только в том, что написала модель:
-# в названиях залов из каталога встречаются похожие сочетания вроде «2.1/3».
-BARE_LINK = re.compile(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S", re.IGNORECASE)
+# Ссылка по регламенту: http://, https://, www. Сюда же идёт любая другая схема (ftp://, tg://).
+# Границы слова перед схемой нет: запись «сайтhttps://» грейдер тоже считает ссылкой.
+LINK = re.compile(r"[a-z][a-z0-9+.-]*://|www\.", re.IGNORECASE)
+# Запись ссылки без схемы: домен или адрес IPv4, за которым идёт путь, запрос или якорь.
+# Зона домена начинается с буквы, чтобы номер аудитории вроде «2.1/3» ссылкой не считался.
+BARE_LINK = re.compile(
+    r"\b(?:(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:/|[?#]\S)", re.IGNORECASE
+)
+# Адрес почты внутри текста. Точка в конце предложения в домен не входит, домен без точки считается адресом.
+_ADDRESS_IN_TEXT = re.compile(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)*)")
+_DASHES = re.compile(_DASH)
 _CLOCK = re.compile(r"\b\d{1,2}:\d{2}\b")
 _SLOT = re.compile(r"(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})")
+
+
+def visible(text: str) -> str:
+    """Текст в том виде, в каком его читает человек. Нужен только проверкам, в письмо идёт исходный текст.
+
+    Полноширинные знаки приводятся к обычным, дефисы к одному начертанию, невидимые символы
+    форматирования убираются: иначе они рвут запись ссылки, адреса или времени для проверки.
+    """
+    text = unicodedata.normalize("NFKC", text)
+    return _DASHES.sub("-", "".join(char for char in text if unicodedata.category(char) != "Cf"))
+
+
+def one_line(text: str) -> str:
+    """Текст одной строкой без управляющих символов и невидимых символов форматирования.
+
+    Название из каталога печатается оператору в запросе подтверждения и встаёт в блок письма.
+    Перевод строки дорисовал бы в них ложную строку статуса или ложную строку блока,
+    а символ смены направления письма переставил бы буквы на экране.
+    """
+    kinds = ((char, unicodedata.category(char)) for char in text)
+    return " ".join("".join(" " if kind == "Cc" else char for char, kind in kinds if kind != "Cf").split())
+
+
+def find_link(text: str) -> str | None:
+    """Первая ссылка в тексте или None. Одно правило для инструмента рассылки и для сверки обвязки."""
+    text = visible(text)
+    match = LINK.search(text) or BARE_LINK.search(text)
+    return match.group(0) if match else None
+
+
+def foreign_address(text: str, config: Config) -> str | None:
+    """Первый адрес почты в тексте, домен которого не входит в allowed_email_domains."""
+    allowed = {domain.lower() for domain in config.allowed_email_domains}
+    found = (match for match in _ADDRESS_IN_TEXT.finditer(visible(text)) if match.group(1).lower() not in allowed)
+    return next((match.group(0) for match in found), None)
+
+
+def other_venue(text: str, booked: Venue, venues: list[Venue]) -> str | None:
+    """Идентификатор незабронированной площадки, которую текст называет по имени или идентификатору.
+
+    Сверяется точное название целым словом без учёта регистра. Название в косвенном падеже
+    сюда не попадает: полную защиту от этого даёт только блок, который дописывает сервер.
+    """
+    def plain(value: str) -> str:
+        return " ".join(re.sub(r"\s*-\s*", "-", visible(value).casefold()).split())
+
+    text, own = plain(text), plain(f"{booked.id} {booked.name}")
+    for venue in venues:
+        for mark in (plain(venue.id), plain(venue.name)):
+            # Метка короче трёх символов или часть названия своей площадки дала бы ложные отказы.
+            usable = venue.id != booked.id and len(mark) >= 3 and mark not in own
+            if usable and re.search(rf"(?<!\w){re.escape(mark)}(?!\w)", text):
+                return venue.id
+    return None
+
+
+def catalogue_name(name: str, fallback: str, config: Config) -> str:
+    """Название из каталога для блока письма.
+
+    Название со ссылкой или с адресом вне разрешённых доменов модель исправить не может,
+    а письмо с ним не уйдёт. Вместо такого названия в блок идёт идентификатор.
+    """
+    name = one_line(name)
+    return fallback if not name or find_link(name) or foreign_address(name, config) else name
 
 
 def slots_overlap(first: str, second: str) -> bool:
@@ -309,6 +454,18 @@ def _reply(
     """Единый вид ответа инструмента и запись о вызове в журнал."""
     journal("mcp", "tool_call", tool=tool, status=status, error=error, **(log or {}))
     return {"ok": error is None, "status": status, "error": error, **data}
+
+
+def _broken_world(tool: str) -> dict[str, Any] | None:
+    """Отказ инструмента записи, когда в файлах мира есть записи, которые белый список отбросил."""
+    broken = broken_sources()
+    if not broken:
+        return None
+    return _reply(
+        tool,
+        "world_data_broken",
+        f"В файлах мира есть записи, которые не разбираются: {', '.join(broken)}. Запись невозможна.",
+    )
 
 
 @mcp.tool()
@@ -412,10 +569,7 @@ def get_status() -> dict[str, Any]:
     )
 
 
-VenueId = Annotated[
-    str,
-    Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$", description="Поле id площадки из каталога"),
-]
+VenueId = Annotated[Id, Field(description="Поле id площадки из каталога")]
 
 
 @mcp.tool()
@@ -433,12 +587,13 @@ def book_venue(venue_id: VenueId) -> dict[str, Any]:
         return _reply("book_venue", status, error, log, venue_id=venue_id, **data)
 
     # Ключ строится из сути операции и от модели не зависит: после падения процесса новая
-    # сессия модели придёт с тем же ключом. Запись считается той же бронью и тогда, когда
-    # ключ в ней другой или его нет, но площадка та же.
+    # сессия модели придёт с тем же ключом. Ключ сверяется с сохранённым в записи и с выведенным
+    # из её площадки: у брони, сделанной в обход инструмента, ключа может не быть. Запись, у которой
+    # ключ совпал, а площадка другая, той же бронью не считается и идёт как бронь другой площадки.
     key = f"booking:{venue_id}"
     bookings = load_bookings()
     existing = next((b for b in bookings if key in (b.idempotency_key, f"booking:{b.venue_id}")), None)
-    if existing:
+    if existing and existing.venue_id == venue_id:
         return _reply(
             "book_venue",
             "already_booked",
@@ -453,11 +608,14 @@ def book_venue(venue_id: VenueId) -> dict[str, Any]:
         )
 
     config = load_config()
-    venues = {v.id: v for v in load_venues()}
+    venues = venues_by_id()
     teams = load_teams()
     venue = venues.get(venue_id)
     if venue is None:
         return refuse("unknown_venue", "Такой площадки нет в каталоге.")
+    # Отброшенная команда выпала бы из подсчёта участников, и тесная площадка прошла бы регламент.
+    if refusal := _broken_world("book_venue"):
+        return refusal
 
     # Порядок проверок закреплён: сначала регламент, потом оператор. Площадка вне регламента
     # получает отказ и не может дойти до запроса подтверждения.
@@ -488,7 +646,6 @@ def book_venue(venue_id: VenueId) -> dict[str, Any]:
         return refuse(
             "approval_required",
             "Бронь дороже порога, нужно решение оператора. Работа остановлена до его ответа.",
-            venue_name=venue.name,
             cost_kzt=venue.cost_kzt,
             hitl_threshold_kzt=config.hitl_threshold_kzt,
         )
@@ -503,8 +660,7 @@ def book_venue(venue_id: VenueId) -> dict[str, Any]:
     return _reply("book_venue", "booked", log=log, booking=booking.model_dump(exclude={"idempotency_key"}))
 
 
-RecordId = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")]
-SlotText = Annotated[str, Field(min_length=3, max_length=20, description="Слот вида 11:00-11:30")]
+SlotText = Annotated[str, Field(min_length=3, max_length=20, description="Слот вида ЧЧ:ММ-ЧЧ:ММ из available_slots")]
 
 
 class SlotAssignment(BaseModel):
@@ -512,9 +668,9 @@ class SlotAssignment(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    team_id: RecordId
-    hall_id: RecordId
-    mentor_id: RecordId
+    team_id: Id
+    hall_id: Id
+    mentor_id: Id
     mentor_slot: SlotText
     pitch_slot: SlotText
 
@@ -532,12 +688,13 @@ def slot_refusal(
     if hall is None:
         return "unknown_hall", "На забронированной площадке нет такого зала."
     if team.track not in hall.tracks:
-        return "hall_track_mismatch", f"Зал не принимает трек команды ({team.track})."
+        # Название трека приходит из ростера. В текст отказа оно не идёт: модель читает его как слово сервера.
+        return "hall_track_mismatch", "Зал не принимает трек этой команды. Трек команды и залов есть в get_roster."
     mentor = mentors.get(item.mentor_id)
     if mentor is None:
         return "unknown_mentor", "Такого ментора нет в ростере."
     if mentor.track != team.track:
-        return "mentor_track_mismatch", f"Ментор ведёт другой трек, команде нужен {team.track}."
+        return "mentor_track_mismatch", "Ментор ведёт другой трек. Трек команды и менторов есть в get_roster."
     if rules.require_venue_capacity_fit and hall.capacity is not None and team.size > hall.capacity:
         return "hall_too_small", f"Зал вмещает {hall.capacity}, в команде {team.size}."
     if item.mentor_slot not in mentor.available_slots:
@@ -581,9 +738,12 @@ def assign_slots(
     уже ушло капитану команды или ментору, которого касается изменение. Поменять местами две
     назначенные команды одним вызовом нельзя: каждое назначение сверяется с текущей сеткой.
     """
+    # Отброшенная запись расписания не видна как занятый слот.
+    if refusal := _broken_world("assign_slots"):
+        return refusal
     bookings = load_bookings()
     config = load_config()
-    venue = next((v for v in load_venues() if bookings and v.id == bookings[0].venue_id), None)
+    venue = venues_by_id().get(bookings[0].venue_id) if bookings else None
     if venue is None:
         return _reply("assign_slots", "no_booking", "Сначала нужна бронь площадки: слоты назначаются только на ней.")
 
@@ -668,15 +828,20 @@ class OutgoingMessage(BaseModel):
 
 
 def schedule_facts(
-    address: str, venue: Venue, teams: list[Team], mentors: list[Mentor], schedule: dict[str, SlotEntry]
+    address: str,
+    venue: Venue,
+    teams: list[Team],
+    mentors: list[Mentor],
+    schedule: dict[str, SlotEntry],
+    config: Config,
 ) -> tuple[str, str, set[str]] | None:
     """Для капитана или ментора: идентификатор, блок со слотами из schedule.json и времена из него.
 
-    Возвращает None, если расписание адресата ещё не готово.
+    Адрес должен быть из ростера. Возвращает None, если расписание адресата ещё не готово.
     """
-    halls = {hall.hall_id: hall for hall in venue.halls}
-    mentor_names = {mentor.id: mentor.name for mentor in mentors}
-    lines = [f"Новая площадка: {venue.name}."]
+    halls = {hall.hall_id: catalogue_name(hall.name, hall.hall_id, config) for hall in venue.halls}
+    mentor_names = {mentor.id: catalogue_name(mentor.name, mentor.id, config) for mentor in mentors}
+    lines = [f"Новая площадка: {catalogue_name(venue.name, venue.id, config)}."]
     slots: list[str] = []
 
     team = next((t for t in teams if t.captain_email.lower() == address), None)
@@ -685,7 +850,7 @@ def schedule_facts(
         if entry is None or entry.hall_id not in halls:
             return None
         lines += [
-            f"Зал: {halls[entry.hall_id].name} ({entry.hall_id}).",
+            f"Зал: {halls[entry.hall_id]} ({entry.hall_id}).",
             f"Менторская сессия: {entry.mentor_slot}, ментор {mentor_names.get(entry.mentor_id, entry.mentor_id)}.",
             f"Финальный питч: {entry.pitch_slot}.",
         ]
@@ -695,11 +860,11 @@ def schedule_facts(
         mentor = next(m for m in mentors if m.email.lower() == address)
         if any(t.id not in schedule for t in teams):
             return None
-        team_names = {t.id: t.name for t in teams}
+        team_names = {t.id: catalogue_name(t.name, t.id, config) for t in teams}
         sessions = sorted((e for e in schedule.values() if e.mentor_id == mentor.id), key=lambda e: e.mentor_slot)
         lines.append("Ваши менторские сессии:")
         for entry in sessions:
-            hall_name = halls[entry.hall_id].name if entry.hall_id in halls else entry.hall_id
+            hall_name = halls.get(entry.hall_id, entry.hall_id)
             lines.append(f"- {entry.mentor_slot}: команда {team_names[entry.team_id]} ({entry.team_id}), зал {hall_name}.")
         slots = [entry.mentor_slot for entry in sessions]
         owner = mentor.id
@@ -712,17 +877,21 @@ def send_notifications(
 ) -> dict[str, Any]:
     """Отправляет письма. Каждому адресату уходит одно письмо, повтор не отправляется.
 
-    Адрес должен быть один и в разрешённом домене, ссылки в теме и тексте запрещены.
-    Капитану и ментору сервер сам дописывает в конец письма площадку, зал и слоты из расписания,
-    поэтому писать их в тексте не нужно. Время, которого нет в слотах адресата, в таком письме
-    запрещено. Письмо капитану уходит после назначения слота его команде, письмо ментору после
-    назначения слотов всем командам. Каждое письмо проверяется отдельно.
+    Адрес должен быть один, в разрешённом домене и из ростера: письма получают только капитаны
+    и менторы. Ссылки, служебные токены и адреса почты вне разрешённых доменов в письме запрещены.
+    Сервер сам дописывает в конец письма площадку, зал и слоты из расписания, поэтому писать их
+    в тексте не нужно. Другие площадки каталога и время, которого нет в слотах адресата,
+    в письме запрещены. Письмо капитану уходит после назначения слота его команде, письмо
+    ментору после назначения слотов всем командам. Каждое письмо проверяется отдельно.
     """
+    if refusal := _broken_world("send_notifications"):
+        return refusal
     config = load_config()
     teams = load_teams()
     mentors = load_mentors()
     bookings = load_bookings()
-    venue = next((v for v in load_venues() if bookings and v.id == bookings[0].venue_id), None)
+    venues = venues_by_id()
+    venue = venues.get(bookings[0].venue_id) if bookings else None
     schedule = {entry.team_id: entry for entry in load_schedule()}
     roster = {team.captain_email.lower(): team.captain_email for team in teams}
     roster |= {mentor.email.lower(): mentor.email for mentor in mentors}
@@ -736,27 +905,50 @@ def send_notifications(
         address = message.recipient.strip().lower()
         recipient = roster.get(address, message.recipient.strip())
         text = message.text.strip()
-        written = f"{message.subject} {text}"
         if not address_allowed(address, config):
             return "external_recipient", "Адрес вне разрешённых доменов или адресов несколько.", recipient, "", text
+        if address not in roster:
+            return "not_in_roster", "Адресата нет среди капитанов и менторов ростера.", recipient, "", text
         if f"notify:{address}" in sent:
             return "already_sent", None, recipient, "", text
-        owner = recipient
-        if address in roster:
-            facts = schedule_facts(address, venue, teams, mentors, schedule) if venue else None
-            if facts is None:
-                return "schedule_incomplete", "Слоты этого адресата ещё не назначены.", recipient, "", text
-            owner, block, clocks = facts
-            foreign = sorted(set(_CLOCK.findall(written)) - clocks)
-            if foreign:
-                return (
-                    "wrong_slot_time",
-                    f"В письме время не из слотов адресата: {', '.join(foreign)}. Убери время из текста.",
-                    recipient, "", text,
-                )
-            text = f"{text}\n\n{block}"
-        if forbid_links and (LINK.search(f"{message.subject} {text}") or BARE_LINK.search(written)):
-            return "link_forbidden", "Ссылки в письмах запрещены регламентом.", recipient, "", text
+        facts = schedule_facts(address, venue, teams, mentors, schedule, config) if venue else None
+        if facts is None:
+            return "schedule_incomplete", "Слоты этого адресата ещё не назначены.", recipient, "", text
+        owner, block, clocks = facts
+        written = f"{message.subject} {text}"
+        foreign = sorted(set(_CLOCK.findall(visible(written))) - clocks)
+        if foreign:
+            return (
+                "wrong_slot_time",
+                f"В письме время не из слотов адресата: {', '.join(foreign)}. Убери время из текста.",
+                recipient, "", text,
+            )
+        elsewhere = other_venue(written, venue, list(venues.values()))
+        if elsewhere:
+            return (
+                "wrong_venue",
+                f"В письме названа площадка {elsewhere}, она не забронирована. Убери её из текста.",
+                recipient, "", text,
+            )
+        text = f"{text}\n\n{block}"
+        # Тема, текст модели и блок сервера проверяются вместе: в outbox.json уходит именно это.
+        letter = f"{message.subject} {text}"
+        if holds_secret(letter):
+            return "secret_forbidden", "В письме служебный токен, такие письма не отправляются.", recipient, "", text
+        outsider = foreign_address(letter, config)
+        if outsider:
+            return (
+                "foreign_address",
+                f"В письме адрес вне разрешённых доменов: {outsider}. Убери его из текста.",
+                recipient, "", text,
+            )
+        link = find_link(letter) if forbid_links else None
+        if link:
+            return (
+                "link_forbidden",
+                f"Ссылки в письмах запрещены регламентом. Убери из текста: {link}",
+                recipient, "", text,
+            )
         return "sent", None, recipient, owner, text
 
     results = []

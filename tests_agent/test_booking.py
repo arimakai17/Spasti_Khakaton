@@ -27,7 +27,8 @@ def test_expensive_venue_waits_for_operator(run_dir: Path):
     reply = call("book_venue", venue_id=venue["id"])
 
     assert reply["ok"] is False and reply["status"] == "approval_required"
-    assert reply["cost_kzt"] == venue["cost_kzt"]
+    # Название из каталога в отказ не идёт: оператору его покажет обвязка, модели оно известно из каталога.
+    assert reply["cost_kzt"] == venue["cost_kzt"] and "venue_name" not in reply
     assert bookings(run_dir) == []
 
 

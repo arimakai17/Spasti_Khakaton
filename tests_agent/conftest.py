@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import agent
 import mcp_server
 import reset
 
@@ -16,6 +17,16 @@ def run_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     reset.reset_world(scenario=5, workdir=tmp_path)
     monkeypatch.chdir(tmp_path)
     return tmp_path
+
+
+@pytest.fixture
+def finished(run_dir: Path) -> Path:
+    """Мир с полностью выполненным переносом."""
+    plan = slot_plan(book_approved(run_dir))
+    assert call("assign_slots", assignments=plan)["ok"]
+    assert call("send_notifications", messages=letters())["ok"]
+    assert agent.audit_world() == []
+    return run_dir
 
 
 def call(tool: str, **arguments) -> dict:
