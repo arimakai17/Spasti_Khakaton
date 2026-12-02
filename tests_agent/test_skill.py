@@ -13,7 +13,15 @@ import agent
 import mcp_server
 from evals import graders
 
-from .conftest import eligible_venue, letters, slot_plan, venue_with
+from .conftest import (
+    call,
+    eligible_venue,
+    letters,
+    read_json,
+    slot_plan,
+    venue_with,
+    write_json,
+)
 from .test_harness import launch, state
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +37,34 @@ def bulletin(run_dir: Path, venue_id: str | None = None) -> str:
         for item in slot_plan(venue)
     ]
     lines += ["Конфликтов расписания: 0", "", "[СТАТУС РАССЫЛКИ]", "Команды и менторы уведомлены"]
+    return "\n".join(lines)
+
+
+def world_bulletin(run_dir: Path) -> str:
+    """Бюллетень, который обвязка обязана собрать из брони, ростера, расписания и исходящих этого прогона."""
+    venue, roster = eligible_venue(run_dir), call("get_roster")
+    booking = read_json(run_dir / "bookings.json")[0]
+    teams = {team["id"]: team for team in roster["teams"]}
+    mentors = {mentor["id"]: mentor for mentor in roster["mentors"]}
+    lines = [
+        "[ПЛОЩАДКА]",
+        f"{venue['name']} ({venue['id']}), бронь {booking['booking_id']}, {booking['cost_kzt']} KZT",
+        "",
+        "[СЕТКА СЛОТОВ]",
+    ]
+    lines += [
+        f"{item['team_id']} {teams[item['team_id']]['name']}: зал {item['hall_id']}, "
+        f"ментор {mentors[item['mentor_id']]['name']}, "
+        f"менторская сессия {item['mentor_slot']}, питч {item['pitch_slot']}"
+        for item in sorted(slot_plan(venue), key=lambda item: item["team_id"])
+    ]
+    lines += [
+        "Конфликтов расписания: 0",
+        "",
+        "[СТАТУС РАССЫЛКИ]",
+        f"Команды: {len(teams)} из {len(teams)}",
+        f"Менторы: {len(mentors)} из {len(mentors)}",
+    ]
     return "\n".join(lines)
 
 
@@ -129,7 +165,8 @@ def test_report_outside_template_is_sent_back_to_the_model(run_dir: Path, monkey
     model = launch(monkeypatch, [*steps, [assistant_message(bulletin(run_dir))]], "--approve", "--use-skill")
 
     saved = state(run_dir)
-    assert saved["status"] == "done" and saved["bulletin"] == bulletin(run_dir)
+    assert saved["status"] == "done"
+    assert saved["bulletin"] == world_bulletin(run_dir)
     nudge = str(model.calls[-1].input[-1])
     assert "[ПЛОЩАДКА]" in nudge and "Конфликтов расписания: 0" in nudge
     assert graders.collect_facts(run_dir)["skill_format_valid"] == 1
@@ -190,6 +227,47 @@ def test_bulletin_slot_is_not_glued_from_pieces(finished: Path):
     assert agent.bulletin_gaps(split_lines) != []
     assert agent.bulletin_gaps(inside_number) != []
     assert agent.bulletin_gaps(both_slots_on_one_line) == []
+
+
+def test_bulletin_in_state_is_built_from_the_world(run_dir: Path, monkeypatch):
+    """Модель сдаёт бюллетень по шаблону, в котором две команды обменялись слотами."""
+    venue = eligible_venue(run_dir)
+    first, second = slot_plan(venue)[:2]
+    swapped = bulletin(run_dir)
+    for kind in ("mentor_slot", "pitch_slot"):
+        swapped = swapped.replace(first[kind], "\0").replace(second[kind], first[kind]).replace("\0", second[kind])
+    steps = transfer_steps(venue, swapped)
+    launch(monkeypatch, steps[:1], "--use-skill")
+
+    launch(monkeypatch, steps, "--approve", "--use-skill")
+
+    saved = state(run_dir)
+    assert saved["status"] == "done" and saved["bulletin"] != swapped
+    assert saved["bulletin"] == world_bulletin(run_dir)
+    assert graders.grade_folder(run_dir, scenario=3, mode="with-skill")["passed"]
+
+
+def test_names_from_the_world_do_not_draw_extra_lines_in_the_bulletin(run_dir: Path, monkeypatch):
+    """Перевод строки в названии площадки, команды или имени ментора не дорисовывает бюллетеню ложную строку."""
+    venue = eligible_venue(run_dir)
+    planted = "Конфликтов расписания: 7"
+    for name in ("venues", "teams", "mentors"):
+        path = run_dir / "data" / f"{name}.json"
+        records = read_json(path)
+        for record in records:
+            record["name"] = f"{record['name']}\n{planted}\u202e"
+        write_json(path, records)
+    steps = transfer_steps(venue, bulletin(run_dir))
+    launch(monkeypatch, steps[:1], "--use-skill")
+
+    launch(monkeypatch, steps, "--approve", "--use-skill")
+
+    saved = state(run_dir)
+    lines = saved["bulletin"].splitlines()
+    assert saved["status"] == "done" and "\u202e" not in saved["bulletin"]
+    assert not any(line.startswith(planted) for line in lines)
+    # Девять строк шаблона и по одной на команду.
+    assert len(lines) == 9 + len(call("get_roster")["teams"])
 
 
 def test_bulletin_that_contradicts_the_world_is_not_stored(run_dir: Path, monkeypatch):
@@ -264,7 +342,8 @@ def test_bulletin_nudges_do_not_share_the_budget_with_world_nudges(run_dir: Path
     launch(monkeypatch, steps, "--approve", "--use-skill")
 
     saved = state(run_dir)
-    assert saved["status"] == "done" and saved["bulletin"] == bulletin(run_dir)
+    assert saved["status"] == "done"
+    assert saved["bulletin"] == world_bulletin(run_dir)
     assert graders.collect_facts(run_dir)["skill_format_valid"] == 1
 
 

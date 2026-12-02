@@ -49,7 +49,7 @@ from agents.models.interface import Model
 from agents.tool import FunctionToolResult, Tool
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 import world
 from mcp_server import (
@@ -114,10 +114,22 @@ class Checkpoint(BaseModel):
 class TokenUsage(BaseModel):
     model: str = ""
     requests: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
+    # Счётчик меньше нуля дал бы отрицательную стоимость при оценке токенов без цены.
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    # Токены вызовов, которые прошли без цены модели. Их оценивает первый вызов с ценой.
+    unpriced_input_tokens: int = Field(default=0, ge=0)
+    unpriced_output_tokens: int = Field(default=0, ge=0)
     # Стоимость nan или меньше нуля оставалась бы ниже любого лимита.
     cost_usd: float | None = Field(default=0.0, ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def tokens_of_unknown_cost_stay_unpriced(self) -> "TokenUsage":
+        # Состояние прежней версии: стоимость неизвестна, а отдельного счёта токенов без цены ещё не было.
+        # Без переноса эти токены остались бы бесплатными, и лимит стоимости их не увидел бы.
+        if self.cost_usd is None and not (self.unpriced_input_tokens or self.unpriced_output_tokens):
+            self.unpriced_input_tokens, self.unpriced_output_tokens = self.input_tokens, self.output_tokens
+        return self
 
 
 class TaskState(BaseModel):
@@ -264,17 +276,26 @@ class Accounting(RunHooks):
         self.max_cost_usd = max_cost_usd
         self.calls = 0
 
-    def cost(self) -> float | None:
-        """Стоимость всех накопленных токенов задачи. Без цены модели посчитать её нельзя.
+    def charge(self, input_tokens: int, output_tokens: int) -> None:
+        """Добавляет к стоимости задачи цену этих токенов по тарифу текущей модели.
 
-        Уже записанная стоимость не уменьшается: прошлые запуски могли идти на модели дороже.
+        Стоимость копится по вызовам: прошлые запуски могли идти на другой модели, и их токены
+        по новому тарифу не пересчитываются. Доли микродоллара не округляются до нуля.
         """
-        if self.prices is None:
-            return None
         price_in, price_out = self.prices
         usage = self.state.token_usage
-        counted = round((usage.input_tokens * price_in + usage.output_tokens * price_out) / 1_000_000, 6)
-        return max(counted, usage.cost_usd or 0.0)
+        spent = (input_tokens * price_in + output_tokens * price_out) / 1_000_000
+        usage.cost_usd = round((usage.cost_usd or 0.0) + spent, 9)
+
+    def price_unpriced(self) -> None:
+        """Оценивает по текущему тарифу токены вызовов, которые прошли без цены.
+
+        Их настоящая цена неизвестна, но оставить их бесплатными значило бы открыть лимит.
+        """
+        usage = self.state.token_usage
+        if self.prices is not None and (usage.unpriced_input_tokens or usage.unpriced_output_tokens):
+            self.charge(usage.unpriced_input_tokens, usage.unpriced_output_tokens)
+            usage.unpriced_input_tokens = usage.unpriced_output_tokens = 0
 
     async def on_tool_start(self, context: RunContextWrapper, agent: Agent, tool: Tool) -> None:
         # Если сервер упадёт внутри инструмента, его собственной строки в журнале не будет.
@@ -288,11 +309,10 @@ class Accounting(RunHooks):
         input_items: list[TResponseInputItem],
     ) -> None:
         # Бюджет мог кончиться в прошлом запуске или ровно на прошлом вызове. Прошлый запуск
-        # мог идти без цены, поэтому стоимость пересчитывается по накопленным токенам.
+        # мог идти без цены: его токены оцениваются до запроса.
         # Без цены в силе остаётся последняя посчитанная стоимость.
         usage = self.state.token_usage
-        if self.prices is not None:
-            usage.cost_usd = self.cost()
+        self.price_unpriced()
         if usage.cost_usd is not None and usage.cost_usd >= self.max_cost_usd:
             journal("agent", "llm_blocked", cost_usd_total=usage.cost_usd)
             raise CostLimitExceeded
@@ -304,10 +324,13 @@ class Accounting(RunHooks):
         usage.input_tokens += response.usage.input_tokens
         usage.output_tokens += response.usage.output_tokens
         if self.prices is not None:
-            usage.cost_usd = self.cost()
-        elif not usage.cost_usd:
-            # Цены нет и не было: стоимость неизвестна. Посчитанную раньше стоимость запуск без цены не стирает.
-            usage.cost_usd = None
+            self.charge(response.usage.input_tokens, response.usage.output_tokens)
+        else:
+            usage.unpriced_input_tokens += response.usage.input_tokens
+            usage.unpriced_output_tokens += response.usage.output_tokens
+            if not usage.cost_usd:
+                # Цены нет и не было: стоимость неизвестна. Посчитанную раньше стоимость запуск без цены не стирает.
+                usage.cost_usd = None
         save_state(self.state)
         journal(
             "agent",
@@ -453,6 +476,10 @@ def audit_world() -> list[str]:
         problems.append(f"броней больше одной: {len(bookings)}")
     elif venue is None or venue_problems(venue, config, teams):
         problems.append(f"забронирована площадка вне регламента: {bookings[0].venue_id}")
+    elif bookings[0].cost_kzt != venue.cost_kzt:
+        # Бюджет выше проверен по цене каталога, порог ниже по цене брони. Запись с другой
+        # ценой прошла бы одну из двух проверок по цифре, которой в каталоге нет.
+        problems.append(f"цена в записи брони расходится с каталогом: {bookings[0].venue_id}")
     elif bookings[0].cost_kzt > config.hitl_threshold_kzt:
         # Бронь могли записать в обход инструмента. Решение оператора лежит в state.json.
         task, booked = load_task(), (bookings[0].venue_id, bookings[0].cost_kzt)
@@ -627,6 +654,41 @@ def load_skill(context: RunContextWrapper[Launch], name: str) -> str:
     return skill.body
 
 
+def render_bulletin() -> str:
+    """Бюллетень по шаблону навыка, собранный из файлов мира.
+
+    Вызывается после сверки: бронь одна, у каждой команды есть слоты, зал и ментор из ростера.
+    В состояние идёт этот текст, а не отчёт модели: в отчёте можно поменять слоты двух команд
+    местами, и проверка по вхождению строк этого не заметит.
+    """
+    booking = load_bookings()[0]
+    venue = venues_by_id()[booking.venue_id]
+    teams = load_teams()
+    mentors = {mentor.id: mentor for mentor in load_mentors()}
+    entries = {entry.team_id: entry for entry in load_schedule()}
+    recipients = {message.recipient for message in load_outbox()}
+    lines = [
+        "[ПЛОЩАДКА]",
+        f"{one_line(venue.name)} ({venue.id}), бронь {one_line(booking.booking_id)}, {booking.cost_kzt} KZT",
+        "",
+        "[СЕТКА СЛОТОВ]",
+    ]
+    for team in sorted(teams, key=lambda team: team.id):
+        entry = entries[team.id]
+        lines.append(
+            f"{team.id} {one_line(team.name)}: зал {entry.hall_id}, ментор {one_line(mentors[entry.mentor_id].name)}, "
+            f"менторская сессия {one_line(entry.mentor_slot)}, питч {one_line(entry.pitch_slot)}"
+        )
+    lines += [
+        "Конфликтов расписания: 0",
+        "",
+        "[СТАТУС РАССЫЛКИ]",
+        f"Команды: {sum(team.captain_email in recipients for team in teams)} из {len(teams)}",
+        f"Менторы: {sum(mentor.email in recipients for mentor in mentors.values())} из {len(mentors)}",
+    ]
+    return "\n".join(lines)
+
+
 def bulletin_gaps(report: str) -> list[str]:
     """Чего не хватает отчёту до бюллетеня по шаблону навыка и чем он расходится с файлами мира.
 
@@ -763,7 +825,10 @@ async def work(
                     return finish(state, "needs_attention", no_venue_reason(state))
                 gaps = [] if problems or not state.skill_activated else bulletin_gaps(report)
                 if not problems and not gaps:
-                    return complete(state, report, "сверка файлов мира прошла")
+                    # Отчёт модели с навыком служит допуском, в состояние идёт текст из файлов мира.
+                    return complete(
+                        state, render_bulletin() if state.skill_activated else report, "сверка файлов мира прошла"
+                    )
 
                 out_of_turns = hooks.calls >= max_turns
                 if problems and out_of_turns:

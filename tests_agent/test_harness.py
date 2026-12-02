@@ -185,8 +185,59 @@ def test_spent_budget_closes_the_model_before_the_request(run_dir: Path, monkeyp
     assert len(model.calls) == 0 and saved["token_usage"]["requests"] == 0
 
 
-def test_budget_is_recounted_from_tokens_before_the_request(run_dir: Path, monkeypatch):
-    """Прошлые запуски шли без цены и стоимость не считали. С ценой счёт идёт по накопленным токенам."""
+def query(monkeypatch: pytest.MonkeyPatch, prices: tuple[float, float] | None, tokens: int, output: int = 0) -> None:
+    """Справочный запрос из одного вызова модели с заданной ценой и числом входных и выходных токенов."""
+    usage = Usage(requests=1, input_tokens=tokens, output_tokens=output, total_tokens=tokens + output)
+    launch(monkeypatch, [[assistant_message("Статус new.")]], "--query", "Какой статус?", prices=prices, usage=usage)
+
+
+def test_tokens_spent_without_price_are_priced_before_the_next_request(run_dir: Path, monkeypatch):
+    """Прошлый запуск шёл без цены. Перед первым запросом с ценой его токены оцениваются по ней."""
+    query(monkeypatch, None, 10**7)
+    assert state(run_dir)["token_usage"]["cost_usd"] is None
+
+    model = launch(monkeypatch, [], prices=(1.0, 1.0))
+
+    saved = state(run_dir)
+    assert len(model.calls) == 0 and saved["status"] == "failed"
+    assert saved["token_usage"]["cost_usd"] == pytest.approx(10.0)
+
+
+def test_cost_is_counted_per_call_when_the_model_changes(run_dir: Path, monkeypatch):
+    """Каждый вызов стоит по цене своей модели: смена модели старые токены не переоценивает."""
+    query(monkeypatch, (1.0, 1.0), 10_000)
+    query(monkeypatch, (10.0, 10.0), 10_000)
+    # Дешёвая модель сменилась дорогой: первые токены не подорожали.
+    assert state(run_dir)["token_usage"]["cost_usd"] == pytest.approx(0.11)
+
+    query(monkeypatch, (1.0, 1.0), 10_000)
+    # Дорогая сменилась дешёвой: новый вызов добавил свою стоимость.
+    assert state(run_dir)["token_usage"]["cost_usd"] == pytest.approx(0.12)
+
+
+def test_tokens_without_price_are_priced_once(run_dir: Path, monkeypatch):
+    query(monkeypatch, None, 10_000)
+    query(monkeypatch, (1.0, 1.0), 10_000)
+    assert state(run_dir)["token_usage"]["cost_usd"] == pytest.approx(0.02)
+
+    query(monkeypatch, (10.0, 10.0), 10_000)
+    assert state(run_dir)["token_usage"]["cost_usd"] == pytest.approx(0.12)
+
+
+def test_output_tokens_are_priced_at_their_own_rate(run_dir: Path, monkeypatch):
+    """Выходные токены стоят по своей цене и в вызове с ценой, и в отложенной оценке вызова без цены."""
+    query(monkeypatch, None, 10_000, output=10_000)
+    assert state(run_dir)["token_usage"]["unpriced_output_tokens"] == 10_000
+
+    query(monkeypatch, (1.0, 3.0), 10_000, output=10_000)
+
+    saved = state(run_dir)["token_usage"]
+    assert saved["cost_usd"] == pytest.approx(0.08)
+    assert saved["unpriced_input_tokens"] == saved["unpriced_output_tokens"] == 0
+
+
+def test_state_of_the_previous_version_keeps_the_budget_closed(run_dir: Path, monkeypatch):
+    """Состояние прежней версии: токены посчитаны, стоимость неизвестна, отдельного счёта токенов без цены нет."""
     write_state(run_dir, token_usage={"cost_usd": None, "input_tokens": 10**7, "output_tokens": 0})
 
     model = launch(monkeypatch, [], prices=(1.0, 1.0))
@@ -194,6 +245,25 @@ def test_budget_is_recounted_from_tokens_before_the_request(run_dir: Path, monke
     saved = state(run_dir)
     assert len(model.calls) == 0 and saved["status"] == "failed"
     assert saved["token_usage"]["cost_usd"] == pytest.approx(10.0)
+
+
+def test_token_counts_in_state_file_must_not_be_negative(run_dir: Path, monkeypatch, capsys):
+    """Отрицательный счётчик токенов при переносе в токены без цены дал бы отрицательную стоимость."""
+    write_state(run_dir, token_usage={"cost_usd": None, "input_tokens": -(10**9), "output_tokens": 0})
+
+    with pytest.raises(SystemExit):
+        launch(monkeypatch, [], prices=(1.0, 1.0))
+
+    assert "input_tokens" in capsys.readouterr().err
+    assert state(run_dir)["token_usage"]["cost_usd"] is None
+
+
+def test_cost_keeps_fractions_of_a_microdollar(run_dir: Path, monkeypatch):
+    """Вызов дешевле одной миллионной доллара не теряется при округлении."""
+    for _ in range(3):
+        query(monkeypatch, (0.2, 1.2), 2)
+
+    assert state(run_dir)["token_usage"]["cost_usd"] == pytest.approx(1.2e-6)
 
 
 def test_spent_budget_stays_closed_for_a_model_without_price(run_dir: Path, monkeypatch):

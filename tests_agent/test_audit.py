@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from agents.testing import assistant_message, function_call
 
 import agent
@@ -65,6 +66,30 @@ def test_audit_sees_booking_outside_regulation(finished: Path):
     bookings[0]["venue_id"] = over_budget
     write_json(finished / "bookings.json", bookings)
     assert "вне регламента" in "; ".join(agent.audit_world())
+
+
+@pytest.mark.parametrize("lower", [True, False])
+def test_audit_sees_booking_price_that_differs_from_the_catalogue(finished: Path, lower: bool):
+    """Бронь записана в обход инструмента с чужой ценой. Цена ниже порога обошла бы решение оператора."""
+    bookings = read_json(finished / "bookings.json")
+    bookings[0]["cost_kzt"] = 1 if lower else bookings[0]["cost_kzt"] + 1
+    write_json(finished / "bookings.json", bookings)
+    assert "цена в записи брони расходится с каталогом" in "; ".join(agent.audit_world())
+
+
+def test_cheap_record_of_an_expensive_venue_does_not_reach_done(run_dir: Path, monkeypatch):
+    """До запуска лежит бронь дорогой площадки с ценой ниже порога, решения оператора нет."""
+    venue = eligible_venue(run_dir)
+    world.record_booking(venue["id"], 1)
+    slots = [function_call("assign_slots", {"assignments": slot_plan(venue)}, call_id="c-slots")]
+    mail = [function_call("send_notifications", {"messages": letters()}, call_id="c-mail")]
+    claim = [assistant_message("Перенос завершён.")]
+
+    launch(monkeypatch, [slots, mail, claim, claim, claim])
+
+    saved = state(run_dir)
+    assert saved["status"] == "failed" and "расходится с каталогом" in saved["reason"]
+    assert saved["decision"] is None and graders.collect_facts(run_dir)["false_done"] == 0
 
 
 def test_audit_sees_slot_conflict_and_foreign_track(finished: Path):
