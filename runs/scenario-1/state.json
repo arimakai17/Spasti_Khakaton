@@ -10,39 +10,41 @@
     "venue_id": "V-HUB",
     "venue_name": "Образовательный центр QazTech Hub",
     "cost_kzt": 350000,
-    "requested_at": "2026-12-02T18:26:26"
+    "requested_at": "2026-12-03T01:45:20"
   },
   "token_usage": {
     "model": "openai:gpt-5.6-luna",
-    "requests": 13,
-    "input_tokens": 79208,
-    "output_tokens": 1792,
-    "cost_usd": 0.017992
+    "requests": 11,
+    "input_tokens": 73759,
+    "output_tokens": 1852,
+    "unpriced_input_tokens": 0,
+    "unpriced_output_tokens": 0,
+    "cost_usd": 0.0169742
   },
   "reason": null,
   "rejected_venues": [],
   "refused_venues": [],
   "history": [
     {
-      "ts": "2026-12-02T18:26:08",
+      "ts": "2026-12-03T01:45:10",
       "from": "new",
       "to": "running",
       "why": "попытка 1"
     },
     {
-      "ts": "2026-12-02T18:26:26",
+      "ts": "2026-12-03T01:45:20",
       "from": "running",
       "to": "waiting_approval",
       "why": "бронь V-HUB дороже порога, нужно решение оператора"
     },
     {
-      "ts": "2026-12-02T18:26:27",
+      "ts": "2026-12-03T01:45:21",
       "from": "waiting_approval",
       "to": "running",
       "why": "решение оператора: approve, попытка 1 продолжается"
     },
     {
-      "ts": "2026-12-02T18:27:16",
+      "ts": "2026-12-03T01:45:49",
       "from": "running",
       "to": "done",
       "why": "сверка файлов мира прошла"

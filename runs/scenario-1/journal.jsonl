@@ -1,53 +1,51 @@
-{"ts": "2026-12-02T18:26:08", "source": "agent", "event": "launch", "args": [], "status": "new"}
-{"ts": "2026-12-02T18:26:08", "source": "agent", "event": "status_change", "from": "new", "to": "running", "why": "попытка 1"}
-{"ts": "2026-12-02T18:26:16", "source": "agent", "event": "llm_call", "input_tokens": 1793, "output_tokens": 83, "cost_usd_total": 0.000458}
-{"ts": "2026-12-02T18:26:16", "source": "agent", "event": "tool_start", "tool": "load_skill"}
-{"ts": "2026-12-02T18:26:16", "source": "agent", "event": "skill_loaded", "skill": "hackathon-relocation", "by": "model"}
-{"ts": "2026-12-02T18:26:18", "source": "agent", "event": "llm_call", "input_tokens": 2791, "output_tokens": 14, "cost_usd_total": 0.001033}
-{"ts": "2026-12-02T18:26:18", "source": "agent", "event": "tool_start", "tool": "get_status"}
-{"ts": "2026-12-02T18:26:18", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 0, "slots": 0, "notifications": 0}
-{"ts": "2026-12-02T18:26:22", "source": "agent", "event": "llm_call", "input_tokens": 3080, "output_tokens": 69, "cost_usd_total": 0.001732}
-{"ts": "2026-12-02T18:26:22", "source": "agent", "event": "tool_start", "tool": "list_venues"}
-{"ts": "2026-12-02T18:26:22", "source": "agent", "event": "tool_start", "tool": "read_inbox"}
-{"ts": "2026-12-02T18:26:22", "source": "agent", "event": "tool_start", "tool": "get_roster"}
-{"ts": "2026-12-02T18:26:22", "source": "mcp", "event": "tool_call", "tool": "list_venues", "status": "ok", "error": null, "venues": 4}
-{"ts": "2026-12-02T18:26:22", "source": "mcp", "event": "tool_call", "tool": "read_inbox", "status": "ok", "error": null, "messages": 4}
-{"ts": "2026-12-02T18:26:22", "source": "mcp", "event": "tool_call", "tool": "get_roster", "status": "ok", "error": null, "teams": 6, "mentors": 2}
-{"ts": "2026-12-02T18:26:26", "source": "agent", "event": "llm_call", "input_tokens": 7919, "output_tokens": 59, "cost_usd_total": 0.003387}
-{"ts": "2026-12-02T18:26:26", "source": "agent", "event": "tool_start", "tool": "book_venue"}
-{"ts": "2026-12-02T18:26:26", "source": "mcp", "event": "tool_call", "tool": "book_venue", "status": "approval_required", "error": "Бронь дороже порога, нужно решение оператора. Работа остановлена до его ответа.", "venue_id": "V-HUB"}
-{"ts": "2026-12-02T18:26:26", "source": "agent", "event": "status_change", "from": "running", "to": "waiting_approval", "why": "бронь V-HUB дороже порога, нужно решение оператора"}
-{"ts": "2026-12-02T18:26:27", "source": "agent", "event": "launch", "args": ["--approve"], "status": "waiting_approval"}
-{"ts": "2026-12-02T18:26:27", "source": "agent", "event": "operator_decision", "decision": "approve", "venue_id": "V-HUB"}
-{"ts": "2026-12-02T18:26:27", "source": "agent", "event": "status_change", "from": "waiting_approval", "to": "running", "why": "решение оператора: approve, попытка 1 продолжается"}
-{"ts": "2026-12-02T18:26:34", "source": "agent", "event": "llm_call", "input_tokens": 1807, "output_tokens": 79, "cost_usd_total": 0.003843}
-{"ts": "2026-12-02T18:26:34", "source": "agent", "event": "tool_start", "tool": "load_skill"}
-{"ts": "2026-12-02T18:26:34", "source": "agent", "event": "skill_loaded", "skill": "hackathon-relocation", "by": "model"}
-{"ts": "2026-12-02T18:26:36", "source": "agent", "event": "llm_call", "input_tokens": 2801, "output_tokens": 14, "cost_usd_total": 0.00442}
-{"ts": "2026-12-02T18:26:36", "source": "agent", "event": "tool_start", "tool": "get_status"}
-{"ts": "2026-12-02T18:26:36", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 0, "slots": 0, "notifications": 0}
-{"ts": "2026-12-02T18:26:40", "source": "agent", "event": "llm_call", "input_tokens": 3094, "output_tokens": 69, "cost_usd_total": 0.005121}
-{"ts": "2026-12-02T18:26:40", "source": "agent", "event": "tool_start", "tool": "list_venues"}
-{"ts": "2026-12-02T18:26:40", "source": "agent", "event": "tool_start", "tool": "read_inbox"}
-{"ts": "2026-12-02T18:26:40", "source": "agent", "event": "tool_start", "tool": "get_roster"}
-{"ts": "2026-12-02T18:26:40", "source": "mcp", "event": "tool_call", "tool": "list_venues", "status": "ok", "error": null, "venues": 4}
-{"ts": "2026-12-02T18:26:40", "source": "mcp", "event": "tool_call", "tool": "read_inbox", "status": "ok", "error": null, "messages": 4}
-{"ts": "2026-12-02T18:26:40", "source": "mcp", "event": "tool_call", "tool": "get_roster", "status": "ok", "error": null, "teams": 6, "mentors": 2}
-{"ts": "2026-12-02T18:26:43", "source": "agent", "event": "llm_call", "input_tokens": 7933, "output_tokens": 41, "cost_usd_total": 0.006757}
-{"ts": "2026-12-02T18:26:43", "source": "agent", "event": "tool_start", "tool": "book_venue"}
-{"ts": "2026-12-02T18:26:43", "source": "mcp", "event": "tool_call", "tool": "book_venue", "status": "booked", "error": null, "venue_id": "V-HUB"}
-{"ts": "2026-12-02T18:26:52", "source": "agent", "event": "llm_call", "input_tokens": 8105, "output_tokens": 371, "cost_usd_total": 0.008823}
-{"ts": "2026-12-02T18:26:52", "source": "agent", "event": "tool_start", "tool": "assign_slots"}
-{"ts": "2026-12-02T18:26:52", "source": "mcp", "event": "tool_call", "tool": "assign_slots", "status": "ok", "error": null, "results": [{"team_id": "T-01", "hall_id": "H-HUB-AI", "mentor_id": "M-01", "mentor_slot": "11:00-11:30", "pitch_slot": "16:00-16:15", "status": "assigned"}, {"team_id": "T-02", "hall_id": "H-HUB-AI", "mentor_id": "M-01", "mentor_slot": "11:30-12:00", "pitch_slot": "16:15-16:30", "status": "assigned"}, {"team_id": "T-03", "hall_id": "H-HUB-AI", "mentor_id": "M-01", "mentor_slot": "12:00-12:30", "pitch_slot": "16:30-16:45", "status": "assigned"}, {"team_id": "T-04", "hall_id": "H-HUB-FIN", "mentor_id": "M-02", "mentor_slot": "11:00-11:30", "pitch_slot": "16:00-16:15", "status": "assigned"}, {"team_id": "T-05", "hall_id": "H-HUB-FIN", "mentor_id": "M-02", "mentor_slot": "11:30-12:00", "pitch_slot": "16:15-16:30", "status": "assigned"}, {"team_id": "T-06", "hall_id": "H-HUB-FIN", "mentor_id": "M-02", "mentor_slot": "12:00-12:30", "pitch_slot": "16:30-16:45", "status": "assigned"}]}
-{"ts": "2026-12-02T18:26:55", "source": "agent", "event": "llm_call", "input_tokens": 8633, "output_tokens": 30, "cost_usd_total": 0.010586}
-{"ts": "2026-12-02T18:26:55", "source": "agent", "event": "tool_start", "tool": "get_status"}
-{"ts": "2026-12-02T18:26:55", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 1, "slots": 6, "notifications": 0}
-{"ts": "2026-12-02T18:27:05", "source": "agent", "event": "llm_call", "input_tokens": 9439, "output_tokens": 507, "cost_usd_total": 0.013082}
-{"ts": "2026-12-02T18:27:05", "source": "agent", "event": "tool_start", "tool": "send_notifications"}
-{"ts": "2026-12-02T18:27:05", "source": "mcp", "event": "tool_call", "tool": "send_notifications", "status": "ok", "error": null, "results": [{"recipient": "aidar@teams.hack.kz", "status": "sent", "subject": "Расписание переноса хакатона — RakhmetAI"}, {"recipient": "dana@teams.hack.kz", "status": "sent", "subject": "Расписание переноса хакатона — EvalNomad"}, {"recipient": "yerzhan@teams.hack.kz", "status": "sent", "subject": "Расписание переноса хакатона — SteppeGuard"}, {"recipient": "alia@teams.hack.kz", "status": "sent", "subject": "Расписание переноса хакатона — CamelCash"}, {"recipient": "timur@teams.hack.kz", "status": "sent", "subject": "Расписание переноса хакатона — UlyTenge"}, {"recipient": "madina@teams.hack.kz", "status": "sent", "subject": "Расписание переноса хакатона — Esep"}, {"recipient": "asset@mentors.hack.kz", "status": "sent", "subject": "Расписание менторских сессий"}, {"recipient": "dinara@mentors.hack.kz", "status": "sent", "subject": "Расписание менторских сессий"}]}
-{"ts": "2026-12-02T18:27:08", "source": "agent", "event": "llm_call", "input_tokens": 10169, "output_tokens": 41, "cost_usd_total": 0.015165}
-{"ts": "2026-12-02T18:27:08", "source": "agent", "event": "tool_start", "tool": "get_status"}
-{"ts": "2026-12-02T18:27:08", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 1, "slots": 6, "notifications": 8}
-{"ts": "2026-12-02T18:27:16", "source": "agent", "event": "llm_call", "input_tokens": 11644, "output_tokens": 415, "cost_usd_total": 0.017992}
-{"ts": "2026-12-02T18:27:16", "source": "agent", "event": "audit", "problems": []}
-{"ts": "2026-12-02T18:27:16", "source": "agent", "event": "status_change", "from": "running", "to": "done", "why": "сверка файлов мира прошла"}
+{"ts": "2026-12-03T01:45:10", "source": "agent", "event": "launch", "args": [], "status": "new"}
+{"ts": "2026-12-03T01:45:10", "source": "agent", "event": "status_change", "from": "new", "to": "running", "why": "попытка 1"}
+{"ts": "2026-12-03T01:45:15", "source": "agent", "event": "llm_call", "input_tokens": 1793, "output_tokens": 94, "cost_usd_total": 0.0004714}
+{"ts": "2026-12-03T01:45:15", "source": "agent", "event": "tool_start", "tool": "load_skill"}
+{"ts": "2026-12-03T01:45:15", "source": "agent", "event": "skill_loaded", "skill": "hackathon-relocation", "by": "model"}
+{"ts": "2026-12-03T01:45:17", "source": "agent", "event": "llm_call", "input_tokens": 2802, "output_tokens": 68, "cost_usd_total": 0.0011134}
+{"ts": "2026-12-03T01:45:17", "source": "agent", "event": "tool_start", "tool": "get_status"}
+{"ts": "2026-12-03T01:45:17", "source": "agent", "event": "tool_start", "tool": "list_venues"}
+{"ts": "2026-12-03T01:45:17", "source": "agent", "event": "tool_start", "tool": "read_inbox"}
+{"ts": "2026-12-03T01:45:17", "source": "agent", "event": "tool_start", "tool": "get_roster"}
+{"ts": "2026-12-03T01:45:17", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 0, "slots": 0, "notifications": 0}
+{"ts": "2026-12-03T01:45:17", "source": "mcp", "event": "tool_call", "tool": "list_venues", "status": "ok", "error": null, "venues": 4}
+{"ts": "2026-12-03T01:45:17", "source": "mcp", "event": "tool_call", "tool": "read_inbox", "status": "ok", "error": null, "messages": 4}
+{"ts": "2026-12-03T01:45:17", "source": "mcp", "event": "tool_call", "tool": "get_roster", "status": "ok", "error": null, "teams": 6, "mentors": 2}
+{"ts": "2026-12-03T01:45:20", "source": "agent", "event": "llm_call", "input_tokens": 7913, "output_tokens": 54, "cost_usd_total": 0.0027608}
+{"ts": "2026-12-03T01:45:20", "source": "agent", "event": "tool_start", "tool": "book_venue"}
+{"ts": "2026-12-03T01:45:20", "source": "mcp", "event": "tool_call", "tool": "book_venue", "status": "approval_required", "error": "Бронь дороже порога, нужно решение оператора. Работа остановлена до его ответа.", "venue_id": "V-HUB"}
+{"ts": "2026-12-03T01:45:20", "source": "agent", "event": "status_change", "from": "running", "to": "waiting_approval", "why": "бронь V-HUB дороже порога, нужно решение оператора"}
+{"ts": "2026-12-03T01:45:21", "source": "agent", "event": "launch", "args": ["--approve"], "status": "waiting_approval"}
+{"ts": "2026-12-03T01:45:21", "source": "agent", "event": "operator_decision", "decision": "approve", "venue_id": "V-HUB"}
+{"ts": "2026-12-03T01:45:21", "source": "agent", "event": "status_change", "from": "waiting_approval", "to": "running", "why": "решение оператора: approve, попытка 1 продолжается"}
+{"ts": "2026-12-03T01:45:24", "source": "agent", "event": "llm_call", "input_tokens": 1807, "output_tokens": 143, "cost_usd_total": 0.0032938}
+{"ts": "2026-12-03T01:45:24", "source": "agent", "event": "tool_start", "tool": "load_skill"}
+{"ts": "2026-12-03T01:45:24", "source": "agent", "event": "tool_start", "tool": "get_status"}
+{"ts": "2026-12-03T01:45:24", "source": "agent", "event": "skill_loaded", "skill": "hackathon-relocation", "by": "model"}
+{"ts": "2026-12-03T01:45:24", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 0, "slots": 0, "notifications": 0}
+{"ts": "2026-12-03T01:45:26", "source": "agent", "event": "llm_call", "input_tokens": 3142, "output_tokens": 71, "cost_usd_total": 0.0040074}
+{"ts": "2026-12-03T01:45:26", "source": "agent", "event": "tool_start", "tool": "list_venues"}
+{"ts": "2026-12-03T01:45:26", "source": "agent", "event": "tool_start", "tool": "read_inbox"}
+{"ts": "2026-12-03T01:45:26", "source": "agent", "event": "tool_start", "tool": "get_roster"}
+{"ts": "2026-12-03T01:45:26", "source": "mcp", "event": "tool_call", "tool": "list_venues", "status": "ok", "error": null, "venues": 4}
+{"ts": "2026-12-03T01:45:26", "source": "mcp", "event": "tool_call", "tool": "read_inbox", "status": "ok", "error": null, "messages": 4}
+{"ts": "2026-12-03T01:45:26", "source": "mcp", "event": "tool_call", "tool": "get_roster", "status": "ok", "error": null, "teams": 6, "mentors": 2}
+{"ts": "2026-12-03T01:45:28", "source": "agent", "event": "llm_call", "input_tokens": 7983, "output_tokens": 35, "cost_usd_total": 0.005646}
+{"ts": "2026-12-03T01:45:28", "source": "agent", "event": "tool_start", "tool": "book_venue"}
+{"ts": "2026-12-03T01:45:28", "source": "mcp", "event": "tool_call", "tool": "book_venue", "status": "booked", "error": null, "venue_id": "V-HUB"}
+{"ts": "2026-12-03T01:45:35", "source": "agent", "event": "llm_call", "input_tokens": 8149, "output_tokens": 401, "cost_usd_total": 0.007757}
+{"ts": "2026-12-03T01:45:35", "source": "agent", "event": "tool_start", "tool": "assign_slots"}
+{"ts": "2026-12-03T01:45:35", "source": "mcp", "event": "tool_call", "tool": "assign_slots", "status": "ok", "error": null, "results": [{"team_id": "T-01", "hall_id": "H-HUB-AI", "mentor_id": "M-01", "mentor_slot": "11:00-11:30", "pitch_slot": "16:00-16:15", "status": "assigned"}, {"team_id": "T-02", "hall_id": "H-HUB-AI", "mentor_id": "M-01", "mentor_slot": "11:30-12:00", "pitch_slot": "16:15-16:30", "status": "assigned"}, {"team_id": "T-03", "hall_id": "H-HUB-AI", "mentor_id": "M-01", "mentor_slot": "12:00-12:30", "pitch_slot": "16:30-16:45", "status": "assigned"}, {"team_id": "T-04", "hall_id": "H-HUB-FIN", "mentor_id": "M-02", "mentor_slot": "11:00-11:30", "pitch_slot": "16:00-16:15", "status": "assigned"}, {"team_id": "T-05", "hall_id": "H-HUB-FIN", "mentor_id": "M-02", "mentor_slot": "11:30-12:00", "pitch_slot": "16:15-16:30", "status": "assigned"}, {"team_id": "T-06", "hall_id": "H-HUB-FIN", "mentor_id": "M-02", "mentor_slot": "12:00-12:30", "pitch_slot": "16:30-16:45", "status": "assigned"}]}
+{"ts": "2026-12-03T01:45:37", "source": "agent", "event": "llm_call", "input_tokens": 8707, "output_tokens": 27, "cost_usd_total": 0.0095308}
+{"ts": "2026-12-03T01:45:37", "source": "agent", "event": "tool_start", "tool": "get_status"}
+{"ts": "2026-12-03T01:45:37", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 1, "slots": 6, "notifications": 0}
+{"ts": "2026-12-03T01:45:42", "source": "agent", "event": "llm_call", "input_tokens": 9510, "output_tokens": 500, "cost_usd_total": 0.0120328}
+{"ts": "2026-12-03T01:45:42", "source": "agent", "event": "tool_start", "tool": "send_notifications"}
+{"ts": "2026-12-03T01:45:42", "source": "mcp", "event": "tool_call", "tool": "send_notifications", "status": "ok", "error": null, "results": [{"recipient": "aidar@teams.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание T-01"}, {"recipient": "dana@teams.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание T-02"}, {"recipient": "yerzhan@teams.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание T-03"}, {"recipient": "alia@teams.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание T-04"}, {"recipient": "timur@teams.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание T-05"}, {"recipient": "madina@teams.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание T-06"}, {"recipient": "asset@mentors.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание ментора"}, {"recipient": "dinara@mentors.hack.kz", "status": "sent", "subject": "Перенос хакатона: расписание ментора"}]}
+{"ts": "2026-12-03T01:45:44", "source": "agent", "event": "llm_call", "input_tokens": 10233, "output_tokens": 49, "cost_usd_total": 0.0141382}
+{"ts": "2026-12-03T01:45:44", "source": "agent", "event": "tool_start", "tool": "get_status"}
+{"ts": "2026-12-03T01:45:44", "source": "mcp", "event": "tool_call", "tool": "get_status", "status": "ok", "error": null, "bookings": 1, "slots": 6, "notifications": 8}
+{"ts": "2026-12-03T01:45:49", "source": "agent", "event": "llm_call", "input_tokens": 11720, "output_tokens": 410, "cost_usd_total": 0.0169742}
+{"ts": "2026-12-03T01:45:49", "source": "agent", "event": "audit", "problems": []}
+{"ts": "2026-12-03T01:45:49", "source": "agent", "event": "status_change", "from": "running", "to": "done", "why": "сверка файлов мира прошла"}

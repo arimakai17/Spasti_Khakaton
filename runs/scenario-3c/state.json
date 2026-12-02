@@ -9,9 +9,11 @@
   "token_usage": {
     "model": "openai:gpt-5.6-luna",
     "requests": 2,
-    "input_tokens": 1638,
-    "output_tokens": 168,
-    "cost_usd": 0.000529
+    "input_tokens": 925,
+    "output_tokens": 94,
+    "unpriced_input_tokens": 0,
+    "unpriced_output_tokens": 0,
+    "cost_usd": 0.0002978
   },
   "reason": null,
   "rejected_venues": [],
